@@ -63,8 +63,21 @@ interface InvokeOptions {
   params: xdr.ScVal[];
 }
 
+/**
+ * Options for {@link CropSupplyClient.watchOrderStatus}.
+ */
+export interface WatchOrderStatusOptions {
+  /** Polling interval in milliseconds (defaults to 5000 ms). */
+  intervalMs?: number;
+  /** Optional error callback invoked if a poll fails; polling continues. */
+  onError?: (error: unknown) => void;
+  /** If true, invokes the callback with the initial status on first poll (defaults to false). */
+  emitInitial?: boolean;
+}
+
 const DEFAULT_POLL_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 500;
+const DEFAULT_WATCH_INTERVAL_MS = 5_000;
 
 /**
  * Client for interacting with the Stellar Crop Supply Chain Soroban contract.
@@ -274,6 +287,72 @@ export class CropSupplyClient {
       params: [encodeU64(orderId)],
     });
     return this.deserializeOrder(scValToNative(scv));
+  }
+
+  /**
+   * Watch an order's status by polling `get_order` at a configurable interval
+   * and invoking `callback` whenever the status changes.
+   *
+   * @param orderId - The order ID to watch.
+   * @param callback - Invoked with the new {@link OrderStatus} whenever it changes.
+   * @param options - Polling interval in milliseconds or {@link WatchOrderStatusOptions} (default 5000 ms).
+   * @returns A cleanup function that stops polling when called.
+   */
+  watchOrderStatus(
+    orderId: string | bigint,
+    callback: (status: OrderStatus) => void,
+    options?: number | WatchOrderStatusOptions
+  ): () => void {
+    const opts: WatchOrderStatusOptions =
+      typeof options === 'number' ? { intervalMs: options } : (options ?? {});
+    const intervalMs = opts.intervalMs ?? DEFAULT_WATCH_INTERVAL_MS;
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+      throw new RangeError('intervalMs must be a positive finite number');
+    }
+
+    let stopped = false;
+    let inFlight = false;
+    let hasInitial = false;
+    let lastStatus: OrderStatus | undefined;
+
+    const poll = async (): Promise<void> => {
+      if (stopped || inFlight) {
+        return;
+      }
+      inFlight = true;
+      try {
+        const order = await this.getOrder(orderId);
+        if (stopped) {
+          return;
+        }
+        if (!hasInitial) {
+          hasInitial = true;
+          lastStatus = order.status;
+          if (opts.emitInitial) {
+            callback(order.status);
+          }
+        } else if (order.status !== lastStatus) {
+          lastStatus = order.status;
+          callback(order.status);
+        }
+      } catch (error) {
+        if (!stopped && opts.onError) {
+          opts.onError(error);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void poll();
+    const timer = setInterval(() => {
+      void poll();
+    }, intervalMs);
+
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
   }
 
   /**
