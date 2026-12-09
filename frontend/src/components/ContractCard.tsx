@@ -1,13 +1,13 @@
 import { CropContract } from "@/lib/types";
 import { Card, CardContent, CardFooter } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
+import { ProgressBar } from "@/components/ProgressBar";
 
 interface ContractCardProps {
   contract: CropContract;
 }
 
 export function ContractCard({ contract }: ContractCardProps) {
-  const progress = (contract.fundedAmount / contract.targetAmount) * 100;
   const daysLeft = Math.max(
     0,
     Math.ceil((contract.deadline - Date.now()) / (1000 * 60 * 60 * 24))
@@ -38,12 +38,10 @@ export function ContractCard({ contract }: ContractCardProps) {
         </p>
 
         <div className="mb-4">
-          <div className="w-full bg-gray-200 rounded-full h-3">
-            <div
-              className="bg-primary-600 h-3 rounded-full transition-all"
-              style={{ width: `${Math.min(progress, 100)}%` }}
-            />
-          </div>
+          <ProgressBar
+            funded={contract.fundedAmount}
+            target={contract.targetAmount}
+          />
           <div className="flex justify-between text-sm text-gray-600 mt-1">
             <span>{contract.fundedAmount.toLocaleString()} XLM funded</span>
             <span>{contract.targetAmount.toLocaleString()} XLM goal</span>
