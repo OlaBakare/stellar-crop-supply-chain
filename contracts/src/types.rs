@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, String, Vec};
+use soroban_sdk::{contracttype, Address, Bytes, String, Vec};
 
 /// Storage keys for the contract.
 #[contracttype]
@@ -137,4 +137,14 @@ pub struct OrderSettledEvent {
     pub farmer: Address,
     pub amount: i128,
     pub settled_at: u64,
+}
+
+/// Event emitted when the contract WASM hash is upgraded by the admin.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractUpgradedEvent {
+    pub old_wasm_hash: Option<Bytes>,
+    pub new_wasm_hash: Bytes,
+    pub upgraded_by: Address,
+    pub timestamp: u64,
 }

@@ -2,7 +2,8 @@
 #![allow(deprecated)]
 
 use soroban_sdk::{
-    contract, contractimpl, symbol_short, token, Address, Bytes, Env, Map, String, Symbol, Vec,
+    contract, contractimpl, symbol_short, token, Address, Bytes, BytesN, Env, Map, String, Symbol,
+    Vec,
 };
 
 pub mod constants;
@@ -793,6 +794,69 @@ impl CropSupplyContract {
             (current, new_admin, env.ledger().timestamp()),
         );
         Ok(())
+    }
+
+    /// Upgrade the contract to a new WASM hash (admin only).
+    ///
+    /// Validates that `new_wasm_hash` is a 32-byte SHA-256 WASM hash, updates
+    /// the stored WASM hash, invokes the Soroban deployer upgrade hook in
+    /// non-test builds, and emits an upgrade event.
+    ///
+    /// # Errors
+    /// * `ContractError::NotInitialized` — contract not initialized.
+    /// * `ContractError::Unauthorized` — caller is not the current admin.
+    /// * `ContractError::InvalidWasmHash` — `new_wasm_hash` is not 32 bytes.
+    pub fn upgrade(
+        env: Env,
+        admin: Address,
+        new_wasm_hash: Bytes,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        let current: Address = env
+            .storage()
+            .instance()
+            .get(&ADMIN_KEY)
+            .ok_or(ContractError::NotInitialized)?;
+
+        if current != admin {
+            return Err(ContractError::Unauthorized);
+        }
+
+        let wasm_hash_n32: BytesN<32> = new_wasm_hash
+            .clone()
+            .try_into()
+            .map_err(|_| ContractError::InvalidWasmHash)?;
+
+        let old_wasm_hash: Option<Bytes> = env.storage().instance().get(&WASM_HASH_KEY);
+
+        #[cfg(not(test))]
+        env.deployer().update_current_contract_wasm(wasm_hash_n32);
+        #[cfg(test)]
+        let _ = wasm_hash_n32;
+
+        env.storage()
+            .instance()
+            .set(&WASM_HASH_KEY, &new_wasm_hash);
+
+        env.events().publish(
+            (
+                symbol_short!("admin"),
+                symbol_short!("upgraded"),
+                symbol_short!("v1"),
+            ),
+            ContractUpgradedEvent {
+                old_wasm_hash,
+                new_wasm_hash,
+                upgraded_by: admin,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Return the current recorded WASM hash, if the contract has been upgraded.
+    pub fn get_wasm_hash(env: Env) -> Option<Bytes> {
+        env.storage().instance().get(&WASM_HASH_KEY)
     }
 
     // ── Internal helpers ───────────────────────────────────────────────────────

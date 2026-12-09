@@ -49,4 +49,6 @@ pub enum ContractError {
     NoSignersConfigured = 21,
     /// The caller is not an approved signer for this contract.
     NotApprover = 22,
+    /// The provided WASM hash is invalid (must be 32 bytes).
+    InvalidWasmHash = 23,
 }

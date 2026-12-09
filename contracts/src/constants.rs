@@ -12,6 +12,9 @@ pub const NEXT_ORDER_ID_KEY: Symbol = symbol_short!("NEXT_OID");
 /// Storage key for the token used to settle contracts.
 pub const TOKEN_KEY: Symbol = symbol_short!("TOKEN");
 
+/// Storage key for the current contract WASM hash.
+pub const WASM_HASH_KEY: Symbol = symbol_short!("WASM_HASH");
+
 /// Maximum length for contract titles (in bytes).
 pub const MAX_TITLE_LENGTH: u32 = 200;
 
