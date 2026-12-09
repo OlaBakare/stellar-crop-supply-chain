@@ -748,6 +748,252 @@ impl CropSupplyContract {
         Ok(processed)
     }
 
+    // ── Multi-Signature Withdrawals ───────────────────────────────────────────
+
+    /// Configure authorized multi-signature signers and approval threshold for a contract.
+    ///
+    /// Deduplicates any repeated addresses in `signers` and resets pending
+    /// withdrawal approvals for the contract.
+    ///
+    /// # Errors
+    /// * `ContractError::ContractNotFound` — contract does not exist.
+    /// * `ContractError::Unauthorized` — caller is not the contract farmer.
+    /// * `ContractError::InvalidThreshold` — threshold is 0 or exceeds unique signer count.
+    pub fn configure_contract_signers(
+        env: Env,
+        farmer: Address,
+        contract_id: u64,
+        signers: Vec<Address>,
+        threshold: u32,
+    ) -> Result<(), ContractError> {
+        farmer.require_auth();
+
+        let contract: CropContract = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Contract(contract_id))
+            .ok_or(ContractError::ContractNotFound)?;
+
+        if contract.farmer != farmer {
+            return Err(ContractError::Unauthorized);
+        }
+
+        let mut unique_signers: Vec<Address> = Vec::new(&env);
+        for s in signers.iter() {
+            if !unique_signers.contains(&s) {
+                unique_signers.push_back(s);
+            }
+        }
+
+        let signer_count = unique_signers.len();
+        if threshold == 0 || signer_count == 0 || threshold > signer_count {
+            return Err(ContractError::InvalidThreshold);
+        }
+
+        let config = ContractSigners {
+            signers: unique_signers,
+            threshold,
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::ContractSigners(contract_id), &config);
+        env.storage()
+            .persistent()
+            .set(&DataKey::WithdrawalApprovals(contract_id), &Vec::<Address>::new(&env));
+
+        env.events().publish(
+            (
+                symbol_short!("multisig"),
+                symbol_short!("config"),
+                symbol_short!("v1"),
+            ),
+            SignersConfiguredEvent {
+                contract_id,
+                farmer,
+                signer_count,
+                threshold,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Approve a withdrawal for a contract as an authorized signer.
+    ///
+    /// Each authorized signer can approve at most once per withdrawal cycle.
+    /// Returns the updated total number of approvals.
+    ///
+    /// # Errors
+    /// * `ContractError::ContractNotFound` — contract does not exist.
+    /// * `ContractError::NoSignersConfigured` — multi-sig signers have not been configured.
+    /// * `ContractError::NotApprover` — caller is not in the authorized signers list.
+    /// * `ContractError::AlreadyApproved` — caller has already approved this withdrawal.
+    pub fn approve_withdrawal(
+        env: Env,
+        signer: Address,
+        contract_id: u64,
+    ) -> Result<u32, ContractError> {
+        signer.require_auth();
+
+        if !env
+            .storage()
+            .persistent()
+            .has(&DataKey::Contract(contract_id))
+        {
+            return Err(ContractError::ContractNotFound);
+        }
+
+        let config: ContractSigners = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ContractSigners(contract_id))
+            .ok_or(ContractError::NoSignersConfigured)?;
+
+        if !config.signers.contains(&signer) {
+            return Err(ContractError::NotApprover);
+        }
+
+        let mut approvals: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::WithdrawalApprovals(contract_id))
+            .unwrap_or_else(|| Vec::new(&env));
+
+        if approvals.contains(&signer) {
+            return Err(ContractError::AlreadyApproved);
+        }
+
+        approvals.push_back(signer.clone());
+        let approval_count = approvals.len();
+        env.storage()
+            .persistent()
+            .set(&DataKey::WithdrawalApprovals(contract_id), &approvals);
+
+        env.events().publish(
+            (
+                symbol_short!("multisig"),
+                symbol_short!("approved"),
+                symbol_short!("v1"),
+            ),
+            WithdrawalApprovedEvent {
+                contract_id,
+                signer,
+                approval_count,
+                threshold: config.threshold,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
+        Ok(approval_count)
+    }
+
+    /// Withdraw contract funds once the funding target and multi-sig approval
+    /// threshold have both been met.
+    ///
+    /// Clears the current approval set after a successful withdrawal so any
+    /// subsequent withdrawal requires fresh signer approvals.
+    ///
+    /// # Errors
+    /// * `ContractError::ContractNotFound` — contract does not exist.
+    /// * `ContractError::Unauthorized` — caller is not the contract farmer.
+    /// * `ContractError::InvalidAmount` — amount is non-positive or exceeds available balance.
+    /// * `ContractError::WithdrawalNotAllowed` — contract has not reached its funding target.
+    /// * `ContractError::NoSignersConfigured` — multi-sig signers have not been configured.
+    /// * `ContractError::InsufficientApprovals` — fewer than `threshold` unique approvals.
+    pub fn withdraw_funds(
+        env: Env,
+        farmer: Address,
+        contract_id: u64,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        farmer.require_auth();
+
+        let contract: CropContract = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Contract(contract_id))
+            .ok_or(ContractError::ContractNotFound)?;
+
+        if contract.farmer != farmer {
+            return Err(ContractError::Unauthorized);
+        }
+
+        if amount <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+
+        if contract.funded_amount < contract.target_amount {
+            return Err(ContractError::WithdrawalNotAllowed);
+        }
+
+        let already_withdrawn: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ContractWithdrawn(contract_id))
+            .unwrap_or(0);
+        let available = contract.funded_amount - already_withdrawn;
+        if amount > available {
+            return Err(ContractError::InvalidAmount);
+        }
+
+        let config: ContractSigners = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ContractSigners(contract_id))
+            .ok_or(ContractError::NoSignersConfigured)?;
+
+        let approvals: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::WithdrawalApprovals(contract_id))
+            .unwrap_or_else(|| Vec::new(&env));
+
+        let approval_count = approvals.len();
+        if approval_count < config.threshold {
+            return Err(ContractError::InsufficientApprovals);
+        }
+
+        Self::transfer_token(&env, &env.current_contract_address(), &farmer, amount)?;
+
+        env.storage().persistent().set(
+            &DataKey::ContractWithdrawn(contract_id),
+            &(already_withdrawn + amount),
+        );
+        env.storage()
+            .persistent()
+            .set(&DataKey::WithdrawalApprovals(contract_id), &Vec::<Address>::new(&env));
+
+        env.events().publish(
+            (
+                symbol_short!("multisig"),
+                symbol_short!("withdraw"),
+                symbol_short!("v1"),
+            ),
+            FundsWithdrawnEvent {
+                contract_id,
+                farmer,
+                amount,
+                approval_count,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Get the configured multi-signature signers and threshold for a contract.
+    pub fn get_contract_signers(env: Env, contract_id: u64) -> Option<ContractSigners> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ContractSigners(contract_id))
+    }
+
+    /// Get the list of signers who have approved the pending withdrawal for a contract.
+    pub fn get_withdrawal_approvals(env: Env, contract_id: u64) -> Vec<Address> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::WithdrawalApprovals(contract_id))
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
     // ── Admin ──────────────────────────────────────────────────────────────────
 
     /// Get the contract admin.

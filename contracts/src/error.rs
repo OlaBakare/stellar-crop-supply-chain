@@ -49,4 +49,10 @@ pub enum ContractError {
     NoSignersConfigured = 21,
     /// The caller is not an approved signer for this contract.
     NotApprover = 22,
+    /// The configured multi-signature threshold is invalid (zero or exceeds unique signers).
+    InvalidThreshold = 23,
+    /// This signer has already approved the current withdrawal.
+    AlreadyApproved = 24,
+    /// Not enough unique signer approvals to execute withdrawal.
+    InsufficientApprovals = 25,
 }
