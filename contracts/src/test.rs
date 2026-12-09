@@ -885,3 +885,78 @@ fn test_place_order_on_cancelled_contract_then_reactivate() {
     let order_id = funded_order(&env, &h, &buyer, contract_id, 1_000_000);
     assert_eq!(order_id, 1);
 }
+
+// ── Upgradeability Tests (#13) ──────────────────────────────────────────────
+
+#[test]
+fn test_upgrade_by_admin_updates_wasm_hash_and_emits_event() {
+    use soroban_sdk::{testutils::Events, Bytes};
+
+    let env = Env::default();
+    let h = setup(&env);
+
+    // Initially no WASM hash is recorded.
+    assert_eq!(h.client.get_wasm_hash(), None);
+
+    let hash_v1 = Bytes::from_array(&env, &[1u8; 32]);
+    h.client.upgrade(&h.admin, &hash_v1);
+    // Upgrade event should be emitted by the upgrade invocation.
+    assert!(!env.events().all().events().is_empty());
+    assert_eq!(h.client.get_wasm_hash(), Some(hash_v1.clone()));
+
+    // Subsequent upgrade updates the stored hash.
+    let hash_v2 = Bytes::from_array(&env, &[2u8; 32]);
+    h.client.upgrade(&h.admin, &hash_v2);
+    assert_eq!(h.client.get_wasm_hash(), Some(hash_v2));
+}
+
+#[test]
+fn test_upgrade_rejects_non_admin() {
+    use soroban_sdk::Bytes;
+
+    let env = Env::default();
+    let h = setup(&env);
+    let attacker = Address::generate(&env);
+    let new_hash = Bytes::from_array(&env, &[9u8; 32]);
+
+    let res = h.client.try_upgrade(&attacker, &new_hash);
+    assert!(res.is_err());
+    assert_eq!(h.client.get_wasm_hash(), None);
+}
+
+#[test]
+fn test_upgrade_rejects_invalid_wasm_hash_length() {
+    use soroban_sdk::Bytes;
+
+    let env = Env::default();
+    let h = setup(&env);
+
+    // Empty and short hashes must be rejected.
+    let short_hash = Bytes::from_array(&env, &[1u8; 16]);
+    assert!(h.client.try_upgrade(&h.admin, &short_hash).is_err());
+
+    let long_hash = Bytes::from_array(&env, &[1u8; 64]);
+    assert!(h.client.try_upgrade(&h.admin, &long_hash).is_err());
+    assert_eq!(h.client.get_wasm_hash(), None);
+}
+
+#[test]
+fn test_upgrade_after_admin_transfer() {
+    use soroban_sdk::{testutils::Events, Bytes};
+
+    let env = Env::default();
+    let h = setup(&env);
+    let new_admin = Address::generate(&env);
+
+    h.client.set_admin(&h.admin, &new_admin);
+    assert!(!env.events().all().events().is_empty());
+    assert_eq!(h.client.get_admin(), new_admin);
+
+    // Former admin can no longer upgrade.
+    let hash_a = Bytes::from_array(&env, &[3u8; 32]);
+    assert!(h.client.try_upgrade(&h.admin, &hash_a).is_err());
+
+    // New admin can upgrade.
+    h.client.upgrade(&new_admin, &hash_a);
+    assert_eq!(h.client.get_wasm_hash(), Some(hash_a));
+}
