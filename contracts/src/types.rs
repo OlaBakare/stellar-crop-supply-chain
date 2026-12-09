@@ -9,6 +9,9 @@ pub enum DataKey {
     FarmerContracts(Address),
     ContractOrders(u64),
     BuyerOrders(Address),
+    ContractSigners(u64),
+    WithdrawalApprovals(u64),
+    ContractWithdrawn(u64),
 }
 
 /// A generic paginated result for a list of numeric IDs.
@@ -137,4 +140,45 @@ pub struct OrderSettledEvent {
     pub farmer: Address,
     pub amount: i128,
     pub settled_at: u64,
+}
+
+/// Multi-signature configuration for a crop supply contract.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractSigners {
+    pub signers: Vec<Address>,
+    pub threshold: u32,
+}
+
+/// Event emitted when multi-signature signers are configured for a contract.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignersConfiguredEvent {
+    pub contract_id: u64,
+    pub farmer: Address,
+    pub signer_count: u32,
+    pub threshold: u32,
+    pub timestamp: u64,
+}
+
+/// Event emitted when a signer approves a contract withdrawal.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawalApprovedEvent {
+    pub contract_id: u64,
+    pub signer: Address,
+    pub approval_count: u32,
+    pub threshold: u32,
+    pub timestamp: u64,
+}
+
+/// Event emitted when funds are withdrawn after meeting the multi-sig threshold.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FundsWithdrawnEvent {
+    pub contract_id: u64,
+    pub farmer: Address,
+    pub amount: i128,
+    pub approval_count: u32,
+    pub timestamp: u64,
 }

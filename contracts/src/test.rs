@@ -885,3 +885,180 @@ fn test_place_order_on_cancelled_contract_then_reactivate() {
     let order_id = funded_order(&env, &h, &buyer, contract_id, 1_000_000);
     assert_eq!(order_id, 1);
 }
+
+// ── Multi-Signature Withdrawal Tests (#10) ──────────────────────────────────
+
+#[test]
+fn test_multisig_withdrawal_threshold_met_transfers_funds_and_emits_events() {
+    use soroban_sdk::{testutils::Events, Vec};
+
+    let env = Env::default();
+    let h = setup(&env);
+    let target = 10_000_000;
+    let contract_id = create_test_contract(&env, &h, target);
+
+    // Fund contract to its full target.
+    let buyer = Address::generate(&env);
+    funded_order(&env, &h, &buyer, contract_id, target);
+
+    let s1 = Address::generate(&env);
+    let s2 = Address::generate(&env);
+    let s3 = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(s1.clone());
+    signers.push_back(s2.clone());
+    signers.push_back(s3.clone());
+
+    h.client
+        .configure_contract_signers(&h.admin, &contract_id, &signers, &2);
+    assert!(!env.events().all().events().is_empty());
+
+    let cfg = h.client.get_contract_signers(&contract_id).unwrap();
+    assert_eq!(cfg.threshold, 2);
+    assert_eq!(cfg.signers.len(), 3);
+
+    assert_eq!(h.client.approve_withdrawal(&s1, &contract_id), 1);
+    assert!(!env.events().all().events().is_empty());
+
+    assert_eq!(h.client.approve_withdrawal(&s2, &contract_id), 2);
+    assert!(!env.events().all().events().is_empty());
+
+    let token_client = token::Client::new(&env, &h.token);
+    let before = token_client.balance(&h.admin);
+
+    h.client.withdraw_funds(&h.admin, &contract_id, &6_000_000);
+    assert!(!env.events().all().events().is_empty());
+    assert_eq!(token_client.balance(&h.admin), before + 6_000_000);
+
+    // Approvals reset after withdrawal; second withdrawal requires fresh approvals.
+    assert_eq!(h.client.get_withdrawal_approvals(&contract_id).len(), 0);
+    assert!(h
+        .client
+        .try_withdraw_funds(&h.admin, &contract_id, &4_000_000)
+        .is_err());
+}
+
+#[test]
+fn test_multisig_withdrawal_insufficient_approvals_rejected() {
+    use crate::ContractError;
+    use soroban_sdk::Vec;
+
+    let env = Env::default();
+    let h = setup(&env);
+    let target = 10_000_000;
+    let contract_id = create_test_contract(&env, &h, target);
+    let buyer = Address::generate(&env);
+    funded_order(&env, &h, &buyer, contract_id, target);
+
+    let s1 = Address::generate(&env);
+    let s2 = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(s1.clone());
+    signers.push_back(s2.clone());
+
+    h.client
+        .configure_contract_signers(&h.admin, &contract_id, &signers, &2);
+
+    // 0 approvals -> rejected
+    assert_eq!(
+        h.client.try_withdraw_funds(&h.admin, &contract_id, &target),
+        Err(Ok(ContractError::InsufficientApprovals))
+    );
+
+    // 1 of 2 approvals -> still rejected
+    h.client.approve_withdrawal(&s1, &contract_id);
+    assert_eq!(
+        h.client.try_withdraw_funds(&h.admin, &contract_id, &target),
+        Err(Ok(ContractError::InsufficientApprovals))
+    );
+}
+
+#[test]
+fn test_multisig_duplicate_approval_rejected() {
+    use crate::ContractError;
+    use soroban_sdk::Vec;
+
+    let env = Env::default();
+    let h = setup(&env);
+    let contract_id = create_test_contract(&env, &h, 10_000_000);
+
+    let s1 = Address::generate(&env);
+    let s2 = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(s1.clone());
+    signers.push_back(s2.clone());
+
+    h.client
+        .configure_contract_signers(&h.admin, &contract_id, &signers, &2);
+
+    assert_eq!(h.client.approve_withdrawal(&s1, &contract_id), 1);
+    assert_eq!(
+        h.client.try_approve_withdrawal(&s1, &contract_id),
+        Err(Ok(ContractError::AlreadyApproved))
+    );
+    assert_eq!(h.client.get_withdrawal_approvals(&contract_id).len(), 1);
+}
+
+#[test]
+fn test_multisig_unauthorized_signer_rejected() {
+    use crate::ContractError;
+    use soroban_sdk::Vec;
+
+    let env = Env::default();
+    let h = setup(&env);
+    let contract_id = create_test_contract(&env, &h, 10_000_000);
+
+    let s1 = Address::generate(&env);
+    let outsider = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(s1.clone());
+
+    h.client
+        .configure_contract_signers(&h.admin, &contract_id, &signers, &1);
+
+    assert_eq!(
+        h.client.try_approve_withdrawal(&outsider, &contract_id),
+        Err(Ok(ContractError::NotApprover))
+    );
+}
+
+#[test]
+fn test_multisig_invalid_threshold_and_target_not_met_rejected() {
+    use crate::ContractError;
+    use soroban_sdk::Vec;
+
+    let env = Env::default();
+    let h = setup(&env);
+    let target = 10_000_000;
+    let contract_id = create_test_contract(&env, &h, target);
+
+    let s1 = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(s1.clone());
+
+    // Threshold 0 rejected
+    assert_eq!(
+        h.client
+            .try_configure_contract_signers(&h.admin, &contract_id, &signers, &0),
+        Err(Ok(ContractError::InvalidThreshold))
+    );
+    // Threshold > signers.len() rejected
+    assert_eq!(
+        h.client
+            .try_configure_contract_signers(&h.admin, &contract_id, &signers, &2),
+        Err(Ok(ContractError::InvalidThreshold))
+    );
+
+    // Valid config, partial funding (< target) -> WithdrawalNotAllowed
+    h.client
+        .configure_contract_signers(&h.admin, &contract_id, &signers, &1);
+    let buyer = Address::generate(&env);
+    funded_order(&env, &h, &buyer, contract_id, 5_000_000);
+    h.client.approve_withdrawal(&s1, &contract_id);
+
+    assert_eq!(
+        h.client
+            .try_withdraw_funds(&h.admin, &contract_id, &5_000_000),
+        Err(Ok(ContractError::WithdrawalNotAllowed))
+    );
+}
